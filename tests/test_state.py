@@ -131,3 +131,26 @@ def test_active_theme_is_none_without_any_theme() -> None:
     """No current or configured theme should produce no active theme."""
     assert get_active_theme_chain() == ()
     assert get_active_theme() is None
+
+
+@override_settings(THEMEKIT_THEME="phoenix")
+def test_explicit_empty_current_theme_suppresses_configuration() -> None:
+    """An explicit empty request theme should disable configured theming."""
+    set_current_theme(None)
+
+    assert get_current_theme_chain() == ()
+    assert get_active_theme_chain() == ()
+    assert get_active_theme() is None
+
+
+@override_settings(THEMEKIT_THEME="phoenix")
+def test_clear_current_theme_restores_configured_fallback() -> None:
+    """Clearing request state should restore configured theme fallback."""
+    set_current_theme(None)
+
+    assert get_active_theme_chain() == ()
+
+    clear_current_theme()
+
+    assert get_active_theme_chain() == ("phoenix",)
+    assert get_active_theme() == "phoenix"

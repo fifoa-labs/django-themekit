@@ -63,6 +63,7 @@ packages those responsibilities into a small, reusable Django integration.
 - [Performance](#performance)
 - [Settings reference](#settings-reference)
 - [Public Python API](#public-python-api)
+- [Public testing API](#public-testing-api)
 - [Django system checks](#django-system-checks)
 - [Complete configuration recipes](#complete-configuration-recipes)
 - [Testing your integration](#testing-your-integration)
@@ -1058,20 +1059,23 @@ def select_theme(request: HttpRequest) -> list[str]:
 
 ### Empty custom-selector results
 
-A custom selector should normally return an explicit, complete chain. The
-current state API distinguishes between the request-local selected chain and
-the configured active fallback through separate `current` and `active`
-helpers. When an empty current chain is observed by active-resolution code,
-`THEMEKIT_THEME` is used as the configured fallback.
+A custom selector may intentionally return `None`, an empty string, or an empty
+sequence to select an explicitly empty request-local theme chain.
 
-For predictable behavior:
+ThemeKit distinguishes that state from having no request-local selection:
 
-- return the complete fallback chain from a custom selector; or
-- leave `THEMEKIT_THEME` unset when an empty selector result should mean a
-  fully unthemed project.
+```text
+no request-local state
+    -> fall back to THEMEKIT_THEME
 
-Do not assume that returning an empty value is an application-wide replacement
-for a separately configured `THEMEKIT_THEME`.
+explicit empty request-local chain
+    -> remain unthemed for that request
+```
+
+Therefore, even when `THEMEKIT_THEME = "phoenix"`, a custom selector may
+deliberately return `None` for a request that should use ordinary template
+resolution. This distinction also makes nested theme overrides and ThemeKit's
+public testing helpers deterministic.
 
 Custom selectors are used only by `ThemeMiddleware`. Configuring
 `THEMEKIT_SELECTOR` without installing the middleware does not provide a
@@ -2162,16 +2166,283 @@ cache keys.
 
 ---
 
-## Testing your integration
+## Public testing API
 
-ThemeKit is compatible with Django's normal testing tools.
-
-### Test configured-theme rendering
+ThemeKit includes a small public testing API for consuming Django projects:
 
 ```python
-from __future__ import annotations
+from themekit.testing import (
+    assert_template_used,
+    assert_themed_template_used,
+    use_theme,
+)
+```
 
+These helpers are intentionally separate from ThemeKit's runtime package-root
+API. They work with normal Django testing and do not require a pytest-specific
+plugin.
+
+### `use_theme()`
+
+`use_theme()` temporarily forces ThemeKit's request selector to return a
+specific theme chain:
+
+```python
+with use_theme("phoenix"):
+    response = client.get("/")
+```
+
+The helper uses ThemeKit's real selector extension point. Requests still pass
+through the normal production pipeline:
+
+```text
+use_theme()
+    -> THEMEKIT_SELECTOR
+    -> ThemeMiddleware
+    -> request-local ContextVar state
+    -> ThemedLoader
+    -> wrapped Django loaders
+```
+
+It therefore overrides the built-in session, user, and configured-theme
+selection policy without creating a second test-only resolution system.
+
+A single theme may be forced:
+
+```python
+with use_theme("phoenix"):
+    response = client.get("/")
+```
+
+An ordered fallback chain may be forced:
+
+```python
+with use_theme(["customer", "phoenix"]):
+    response = client.get("/")
+```
+
+Ordinary, explicitly unthemed rendering may be forced with:
+
+```python
+with use_theme(None):
+    response = client.get("/")
+```
+
+`use_theme(None)` is intentionally different from having no request-local
+state. Even when `THEMEKIT_THEME = "phoenix"`, it suppresses that configured
+fallback for requests inside the context.
+
+Contexts may be nested. When an inner context exits, the preceding selection
+is restored:
+
+```python
+with use_theme("phoenix"):
+    phoenix_response = client.get("/")
+
+    with use_theme(None):
+        ordinary_response = client.get("/")
+
+    phoenix_again_response = client.get("/")
+```
+
+Keep requests that should be affected by `use_theme()` inside the context.
+Responses may be asserted after the context exits.
+
+### `assert_template_used()`
+
+`assert_template_used()` verifies that a specific physical Django template
+participated in rendering:
+
+```python
+assert_template_used(
+    response,
+    "pages/home.html",
+)
+```
+
+It delegates to Django's template test instrumentation rather than relying on
+HTML comments or markers.
+
+This is useful for testing canonical fallback:
+
+```python
+with use_theme(None):
+    response = client.get("/")
+
+assert_template_used(
+    response,
+    "pages/home.html",
+)
+```
+
+If the named template did not participate in rendering, the helper raises
+`AssertionError`.
+
+### `assert_themed_template_used()`
+
+`assert_themed_template_used()` verifies that ThemeKit rendered a themed
+variant of a canonical template:
+
+```python
+assert_themed_template_used(
+    response,
+    template_name="pages/home.html",
+    theme="phoenix",
+)
+```
+
+Pass the canonical, unthemed name. ThemeKit reuses its real candidate
+generation algorithm rather than duplicating path rules in the testing API.
+
+For `pages/home.html` and `phoenix`, either physical template satisfies the
+assertion:
+
+```text
+pages/themes/phoenix/home.html
+themes/phoenix/pages/home.html
+```
+
+For a root template:
+
+```python
+assert_themed_template_used(
+    response,
+    template_name="base.html",
+    theme="phoenix",
+)
+```
+
+the themed candidate is:
+
+```text
+themes/phoenix/base.html
+```
+
+The helper raises `AssertionError` if no matching themed candidate rendered.
+An empty theme or an already-themed canonical name is rejected with
+`ValueError`.
+
+### Testing a themed page
+
+```python
+from django.urls import reverse
+
+from themekit.testing import (
+    assert_themed_template_used,
+    use_theme,
+)
+
+
+def test_detail_uses_phoenix_template(client, webhook_event):
+    with use_theme("phoenix"):
+        response = client.get(
+            reverse(
+                "flexport:webhook-event-detail",
+                kwargs={"pk": webhook_event.pk},
+            ),
+        )
+
+    assert response.status_code == 200
+
+    assert_themed_template_used(
+        response,
+        template_name="flexport/webhook_events/detail.html",
+        theme="phoenix",
+    )
+```
+
+### Testing canonical fallback
+
+```python
+from themekit.testing import assert_template_used, use_theme
+
+
+def test_detail_uses_canonical_template(client, webhook_event):
+    with use_theme(None):
+        response = client.get(
+            reverse(
+                "flexport:webhook-event-detail",
+                kwargs={"pk": webhook_event.pk},
+            ),
+        )
+
+    assert response.status_code == 200
+
+    assert_template_used(
+        response,
+        "flexport/webhook_events/detail.html",
+    )
+```
+
+This makes it straightforward for consuming projects to deliberately exercise
+both themed and canonical physical templates, including projects that collect
+template coverage.
+
+### Testing fallback chains
+
+```python
+with use_theme(["customer", "phoenix"]):
+    response = client.get("/")
+```
+
+If the customer override is absent but Phoenix exists, ThemeKit falls through
+to Phoenix through its normal loader. The selected state can still identify
+`customer` as the highest-priority theme while the physical template comes
+from the Phoenix fallback.
+
+### Testing inheritance
+
+The same helpers work for parent templates participating through
+`{% extends %}`:
+
+```python
+with use_theme("phoenix"):
+    response = client.get("/inherited/")
+
+assert_themed_template_used(
+    response,
+    template_name="base.html",
+    theme="phoenix",
+)
+```
+
+Django records participating parent templates, allowing the helper to verify
+the physical themed base template.
+
+### Why the testing API exists
+
+Consuming projects should not need to know how ThemeKit stores request-local
+state, overrides selection for tests, or constructs themed paths.
+
+Tests state intent:
+
+```python
+with use_theme("phoenix"):
+    response = client.get(url)
+
+assert_themed_template_used(
+    response,
+    template_name="pages/home.html",
+    theme="phoenix",
+)
+```
+
+ThemeKit owns the implementation details.
+
+---
+
+## Testing your integration
+
+The public testing API is the recommended way to force request themes and
+verify physical template selection.
+
+Django's `override_settings()` remains useful when the configured setting
+itself is what a test intends to exercise:
+
+```python
 from django.test import Client, override_settings
+
+from themekit.testing import assert_themed_template_used
 
 
 @override_settings(THEMEKIT_THEME="phoenix")
@@ -2179,81 +2450,60 @@ def test_home_uses_phoenix_override(client: Client) -> None:
     response = client.get("/")
 
     assert response.status_code == 200
-    assert b"phoenix home" in response.content
+
+    assert_themed_template_used(
+        response,
+        template_name="pages/home.html",
+        theme="phoenix",
+    )
 ```
 
-### Test ordinary fallback
+When a project normally configures a theme, explicitly test canonical fallback:
 
 ```python
-@override_settings(THEMEKIT_THEME="missing_theme")
-def test_home_falls_back_to_ordinary_template(client: Client) -> None:
-    response = client.get("/")
+from themekit.testing import assert_template_used, use_theme
+
+
+def test_home_uses_ordinary_template(client: Client) -> None:
+    with use_theme(None):
+        response = client.get("/")
 
     assert response.status_code == 200
-    assert b"ordinary home" in response.content
+
+    assert_template_used(
+        response,
+        "pages/home.html",
+    )
 ```
 
-### Test session selection
+A chain can be forced to test context values and fallback behavior:
 
 ```python
-def test_session_theme_wins(client: Client) -> None:
-    session = client.session
-    session["theme"] = "preview"
-    session.save()
-
+with use_theme(["customer", "phoenix"]):
     response = client.get("/")
-
-    assert response.status_code == 200
-    assert b"preview home" in response.content
 ```
 
-### Test context values
-
-```django
-{{ theme|default:"none" }}|{{ theme_chain|join:"," }}
-```
-
-```python
-@override_settings(THEMEKIT_THEME=["customer", "phoenix"])
-def test_context_contains_chain(client: Client) -> None:
-    response = client.get("/")
-
-    assert b"customer|customer,phoenix" in response.content
-```
-
-### Test inheritance
-
-Ordinary child:
-
-```django
-{% extends "base.html" %}
-{% block content %}content{% endblock %}
-```
-
-Files:
+For a partial theme with both:
 
 ```text
-templates/base.html
-templates/themes/phoenix/base.html
+templates/reports/detail.html
+templates/reports/themes/phoenix/detail.html
 ```
 
-Test:
+write two deliberate tests: one using `use_theme("phoenix")` with
+`assert_themed_template_used()`, and one using `use_theme(None)` with
+`assert_template_used()`.
 
-```python
-@override_settings(THEMEKIT_THEME="phoenix")
-def test_child_inherits_themed_base(client: Client) -> None:
-    response = client.get("/inherited/")
+This verifies both ThemeKit behavior and both physical template
+implementations.
 
-    assert b"phoenix base" in response.content
-```
-
-### Run Django checks in CI
+Run Django's checks in project CI:
 
 ```bash
 python manage.py check
 ```
 
-For the package itself:
+For ThemeKit itself:
 
 ```bash
 make check
@@ -2579,6 +2829,7 @@ each.
 ### `themekit.state`
 
 - stores request-local theme state in a `ContextVar`;
+- distinguishes an unset request-local state from an explicitly empty chain;
 - distinguishes current and active theme access;
 - supports token-based restoration for nested or failed execution.
 
@@ -2626,6 +2877,13 @@ each.
 - registers ThemeKit under Django;
 - imports system checks during app readiness.
 
+### `themekit.testing`
+
+- provides the public testing API;
+- temporarily forces selection through ThemeKit's real selector hook;
+- verifies physical templates through Django's template instrumentation;
+- reuses ThemeKit's real candidate-generation algorithm for themed assertions.
+
 ### `themekit.__init__`
 
 - defines the intentionally small public package-root API.
@@ -2649,6 +2907,11 @@ requested template name + active state
 active state
    -> context processor
    -> template variables
+
+test intent
+   -> themekit.testing
+   -> selector / resolution
+   -> normal ThemeKit pipeline
 ```
 
 ---
