@@ -1,6 +1,6 @@
 [project]
 name = "django-themekit"
-version = "0.1.1"
+version = "0.1.2"
 description = "Flexible theme engine, loader, and selector for Django."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -23,6 +23,7 @@ classifiers = [
     "Framework :: Django",
     "Framework :: Django :: 5.2",
     "Framework :: Django :: 6.0",
+    "Framework :: Django :: 6.1",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
@@ -39,7 +40,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "Django>=5.2,<6.1",
+    "Django>=5.2,<6.2",
 ]
 
 [project.urls]

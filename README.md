@@ -164,7 +164,7 @@ how its static assets are built and delivered. ThemeKit only affects Django
 `django-themekit` currently supports:
 
 - Python 3.11, 3.12, 3.13, and 3.14;
-- Django 5.2 and Django 6.0;
+- Django 5.2, 6.0, and 6.1;
 - Django's `DjangoTemplates` backend.
 
 The package has no runtime dependency other than Django.
